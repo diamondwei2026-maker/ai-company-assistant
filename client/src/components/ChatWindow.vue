@@ -104,7 +104,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, nextTick } from "vue";
+import { ref, reactive, nextTick } from "vue";
 import MessageBubble from "./MessageBubble.vue";
 import { sendChat } from "../services/api";
 import type { ChatMessage, SSEEvent } from "../types";
@@ -162,12 +162,12 @@ async function handleSend(e?: KeyboardEvent) {
   messages.value.push(userMsg);
 
   // 添加助手占位消息
-  const assistantMsg: ChatMessage = {
+  const assistantMsg = reactive<ChatMessage>({
     id: generateId(),
     role: "assistant",
     content: "",
     loading: true,
-  };
+  });
   messages.value.push(assistantMsg);
 
   inputText.value = "";

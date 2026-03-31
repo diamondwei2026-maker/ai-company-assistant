@@ -4,6 +4,13 @@ import { config } from "../config.js";
 import { getEmbeddings } from "./embeddingService.js";
 import { SimpleVectorStore } from "./vectorStore.js";
 import { loadAllDocuments } from "./documentLoader.js";
+import fs from "fs";
+
+function debugLog(msg: string) {
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  fs.appendFileSync("debug.log", line);
+  console.log(msg);
+}
 
 let vectorStore: SimpleVectorStore;
 let llm: ChatOpenAI;
@@ -31,8 +38,10 @@ export async function initializeRAG(): Promise<void> {
   // 初始化 LLM
   llm = new ChatOpenAI({
     model: config.openRouterModel,
+    maxTokens: 4096,
     streaming: true,
     streamUsage: false,
+    timeout: 60000,
     configuration: {
       baseURL: "https://openrouter.ai/api/v1",
       defaultHeaders: {
@@ -66,6 +75,11 @@ export async function reindex(): Promise<{
 }> {
   const embeddings = await getEmbeddings();
   vectorStore = new SimpleVectorStore(embeddings, config.vectorStoreDir);
+
+  // 删除旧数据
+  vectorStore.clear();
+  await vectorStore.save();
+  console.log("[RAG] 已清除旧索引数据");
 
   // 加载文档
   const docs = await loadAllDocuments(config.uploadsDir);
@@ -115,19 +129,24 @@ export async function* chat(question: string): AsyncGenerator<{
   type: "metadata" | "content" | "done" | "error";
   [key: string]: any;
 }> {
+  debugLog(`[Chat] 收到问题: ${question}`);
+
   if (!initialized) {
     yield { type: "error", message: "RAG 服务尚未初始化" };
     return;
   }
 
   // 检索相关文档
+  debugLog("[Chat] 开始检索相关文档...");
   const results = await vectorStore.similaritySearchWithScore(
     question,
     config.retrievalK,
   );
+  debugLog(`[Chat] 检索完成，找到 ${results.length} 条结果`);
 
   // 判断来源类型
   const sourceType = determineSourceType(results);
+  debugLog(`[Chat] 来源类型: ${sourceType}`);
 
   // 构建上下文
   let contextSection = "";
@@ -150,6 +169,8 @@ export async function* chat(question: string): AsyncGenerator<{
       "\n\n## 注意\n当前没有检索到相关的公司资料，请基于你对中国劳动法等相关法律法规的知识来回答。";
   }
 
+  debugLog("[Chat] 准备 yield metadata...");
+
   // 发送元数据
   yield {
     type: "metadata",
@@ -157,12 +178,17 @@ export async function* chat(question: string): AsyncGenerator<{
     documentCount: results.filter(([, s]) => s > 0.3).length,
   };
 
+  debugLog("[Chat] metadata 已 yield，开始调用 LLM...");
+  debugLog(`[Chat] 模型: ${config.openRouterModel}`);
+
   // 流式生成
   try {
+    debugLog("[Chat] 调用 llm.stream()...");
     const stream = await llm.stream([
       { role: "system", content: systemContent },
       { role: "user", content: question },
     ]);
+    debugLog("[Chat] LLM stream 已建立");
 
     for await (const chunk of stream) {
       const content = typeof chunk.content === "string" ? chunk.content : "";
@@ -170,12 +196,15 @@ export async function* chat(question: string): AsyncGenerator<{
         yield { type: "content", content };
       }
     }
+    debugLog("[Chat] LLM stream 完成");
   } catch (error: any) {
+    debugLog(`[Chat] LLM 错误: ${error.message}`);
     yield { type: "error", message: `AI 生成失败: ${error.message}` };
     return;
   }
 
   yield { type: "done" };
+  debugLog("[Chat] 回答完成");
 }
 
 export function getStatus() {
